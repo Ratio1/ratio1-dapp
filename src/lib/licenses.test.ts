@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PublicClient } from 'viem';
+import { encodePacked, keccak256, type PublicClient } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
 import type { EthAddress, OraclesAvailabilityResult, OraclesDefaultResult } from 'typedefs/blockchain';
 import { getMultiNodeEpochsRange } from './api/oracles';
 import { getLicensesWithNodesAndRewards, type BaseGNDLicense, type BaseMNDLicense, type BaseNDLicense } from './licenses';
 
 vi.mock('./api/oracles', () => ({ getMultiNodeEpochsRange: vi.fn() }));
 const clock = vi.hoisted(() => ({ epoch: 100 }));
-vi.mock('./config', () => ({ getCurrentEpoch: () => clock.epoch, config: { ndVestingEpochs: 10, mndCliffEpochs: 223 } }));
+vi.mock('./config', () => ({ getCurrentEpoch: () => clock.epoch, config: {
+    ndVestingEpochs: 10, mndCliffEpochs: 223, readerContractAddress: '0x0000000000000000000000000000000000000099',
+} }));
 
 const batch = vi.mocked(getMultiNodeEpochsRange);
 const address = (n: number): EthAddress => `0x${n.toString(16).padStart(40, '0')}`;
@@ -36,6 +39,46 @@ const linked = (inputs: (BaseNDLicense | BaseMNDLicense | BaseGNDLicense)[]) =>
 beforeEach(() => { vi.resetAllMocks(); clock.epoch = 100; });
 
 describe('licence rewards and signed claim inputs', () => {
+    it('supplies authorized zero availability for unlinking or relinking an unknown node', async () => {
+        const node = address(1);
+        const signer = privateKeyToAccount(`0x${'01'.repeat(32)}`);
+        const hash = keccak256(encodePacked(['address', 'uint256', 'uint256', 'bytes'], [node, 99n, 99n, '0x00']));
+        const signature = await signer.signMessage({ message: { raw: hash } });
+        const zero = { ...signed(node), node: `unknown:${node}`, error: `[No internal node address found]:  unknown:${node}`,
+            epochs_vals: [0], packed_availabilities: '0x00' as const, eth_addresses: [signer.address], eth_signatures: [signature] };
+        readContract.mockResolvedValue([{ oracleAddress: signer.address }]);
+        batch.mockResolvedValue(result({ [node]: zero }));
+        const [row] = linked([license(1, 99n)]);
+        await expect(row.packedAvailabilities).resolves.toBe('0x00');
+        await expect(row.ethSignatures).resolves.toEqual([signature]);
+        await expect(row.rewards).resolves.toBe(0n);
+        expect(readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: 'getOraclesDetails' }));
+    });
+
+    it.each(['wrong signer', 'wrong node', 'wrong range', 'unsigned', 'nonzero', 'wrong marker'])(
+        'refuses a signed zero candidate with the %s',
+        async (invalid) => {
+            const node = address(1);
+            const signer = privateKeyToAccount(`0x${'01'.repeat(32)}`);
+            // Tamper with the signed input independently of the visible row.
+            const signedNode = invalid === 'wrong node' ? address(2) : node;
+            const from = invalid === 'wrong range' ? 98n : 99n;
+            const hash = keccak256(encodePacked(['address', 'uint256', 'uint256', 'bytes'], [signedNode, from, 99n, '0x00']));
+            const signature = await signer.signMessage({ message: { raw: hash } });
+            const row = { ...signed(node), node: `unknown:${node}`,
+                error: `[No internal node address found]:  unknown:${invalid === 'wrong marker' ? address(6) : node}`,
+                epochs_vals: invalid === 'nonzero' ? [255] : [0],
+                packed_availabilities: invalid === 'nonzero' ? '0xff' as const : '0x00' as const,
+                eth_addresses: [signer.address], eth_signatures: invalid === 'unsigned' ? [] : [signature],
+            };
+            readContract.mockResolvedValue([{ oracleAddress: invalid === 'wrong signer' ? address(9) : signer.address }]);
+            batch.mockResolvedValue(result({ [node]: row }));
+            const [licenseRow] = linked([license(1, 99n)]);
+            await expect(licenseRow.ethSignatures).rejects.toThrow();
+            await expect(licenseRow.rewards).rejects.toThrow();
+        },
+    );
+
     it('returns proven ND, MND and GND zero while all 16 licences share one pending batch', async () => {
         batch.mockReturnValue(new Promise(() => {}));
         const cases = [miningLicense('MND', 1, 100n, 10n), miningLicense('GND', 2, 90n, 101n),

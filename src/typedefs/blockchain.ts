@@ -29,6 +29,7 @@ type LicenseWithNodeInfo = BaseLicense & {
               isLinked: true;
               // Time of the batch for the display snapshot. Claim data always comes from its promises.
               rewardsCheckedAt?: number;
+              rewardsEpoch?: number;
               alias: Promise<string | undefined>;
               rewards: Promise<bigint | undefined>;
               rewardsBreakdown?: Promise<MndRewardsBreakdown | undefined>;

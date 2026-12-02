@@ -2,8 +2,9 @@ import { isEmpty } from 'lodash';
 import * as types from 'typedefs/blockchain';
 import { getMultiNodeEpochsRange } from './api/oracles';
 import { config, getCurrentEpoch } from './config';
-import { PublicClient } from 'viem';
+import { encodePacked, keccak256, recoverMessageAddress, type PublicClient } from 'viem';
 import { MNDContractAbi } from '@blockchain/MNDContract';
+import { ReaderAbi } from '@blockchain/Reader';
 
 type BaseNDLicense = types.BaseLicense & {
     type: 'ND';
@@ -36,12 +37,17 @@ const observeDeferred = <T>(promise: Promise<T>): Promise<T> => {
 };
 
 // Signed claim fields can be unavailable even when the HTTP response and other nodes are valid.
-const requireSignedAvailability = (
+const requireSignedAvailability = async (
     row: types.OraclesAvailabilityResult,
     address: types.EthAddress,
     [from, to]: [number, number],
-): types.OraclesAvailabilityResult => {
-    if (row.error) throw new Error(row.error);
+    authorizedOracles: () => Promise<Set<string>>,
+): Promise<types.OraclesAvailabilityResult> => {
+    // Edge annotates an unknown node even when it supplies a contract-compatible signed zero.
+    const unknownNode = `unknown:${address.toLowerCase()}`;
+    const unknownZero = row.error?.toLowerCase() === `[no internal node address found]:  ${unknownNode}` &&
+        row.node?.toLowerCase() === unknownNode;
+    if (row.error && !unknownZero) throw new Error(row.error);
     if (row.node_eth_address?.toLowerCase() !== address.toLowerCase() || row.from_epoch !== from || row.to_epoch !== to) {
         throw new Error('Oracle returned a different node or epoch range');
     }
@@ -55,6 +61,18 @@ const requireSignedAvailability = (
         row.eth_signatures.some((sig) => typeof sig !== 'string' || !/^0x[0-9a-f]{130}$/i.test(sig)) ||
         row.packed_availabilities?.toLowerCase() !== packedAvailabilitiesFromValues(row.epochs_vals)) {
         throw new Error('Oracle returned incomplete claim data');
+    }
+    if (unknownZero) {
+        // Verify the exact zero range against the same EIP-191 message and oracle registry used for claims.
+        if (row.epochs_vals.some((value) => value !== 0)) throw new Error('Oracle returned nonzero data for an unknown node');
+        const hash = keccak256(encodePacked(
+            ['address', 'uint256', 'uint256', 'bytes'], [address, BigInt(from), BigInt(to), row.packed_availabilities],
+        ));
+        const signers = await Promise.all(row.eth_signatures.map((signature) => recoverMessageAddress({ message: { raw: hash }, signature })));
+        const authorized = await authorizedOracles();
+        if (signers.some((signer) => !authorized.has(signer.toLowerCase()))) {
+            throw new Error('Unknown node availability was signed by an unauthorized oracle');
+        }
     }
     return row;
 };
@@ -86,6 +104,13 @@ export const getLicensesWithNodesAndRewards = (
 
     console.log('[Licenses] getMultiNodeEpochsRange request', { nodes: Object.keys(nodesWithRanges).length });
     const rewardsCheckedAt = Date.now();
+    // Share one registry lookup per batch and only when an unknown node supplies a valid signature envelope.
+    let oracleRegistry: Promise<Set<string>> | undefined;
+    const authorizedOracles = () => oracleRegistry ??= publicClient.readContract({
+        address: config.readerContractAddress,
+        abi: ReaderAbi,
+        functionName: 'getOraclesDetails',
+    }).then((oracles) => new Set(oracles.map(({ oracleAddress }) => oracleAddress.toLowerCase())));
     const result = getMultiNodeEpochsRange(nodesWithRanges)
         .then((response) => {
             console.log('[Licenses] getMultiNodeEpochsRange success', { nodes: Object.keys(nodesWithRanges).length });
@@ -106,7 +131,7 @@ export const getLicensesWithNodesAndRewards = (
             if (Number(license.lastClaimEpoch) > currentEpoch) {
                 throw new Error('The on-chain claim is ahead of the wallet epoch');  // Wait for a consistent signing range.
             }
-            return requireSignedAvailability(row, license.nodeAddress, nodesWithRanges[license.nodeAddress]);
+            return requireSignedAvailability(row, license.nodeAddress, nodesWithRanges[license.nodeAddress], authorizedOracles);
         }));
         // Metadata can still describe the node when its requested claim range is unavailable.
         const field = <K extends keyof types.OraclesAvailabilityResult>(key: K, source = signedAvailability) =>
@@ -136,6 +161,7 @@ export const getLicensesWithNodesAndRewards = (
             ...license,
             isLinked: true as const,
             rewardsCheckedAt,
+            rewardsEpoch: currentEpoch, // Keep asynchronous results tied to the epoch that produced them.
             rewards: observeDeferred(rewards),
             rewardsBreakdown: rewardsBreakdown && observeDeferred(rewardsBreakdown),
             alias: field('node_alias', availability),

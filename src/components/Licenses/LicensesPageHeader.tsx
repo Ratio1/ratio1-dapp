@@ -15,7 +15,7 @@ import { DualTxsModal } from '@shared/DualTxsModal';
 import { SmallTag } from '@shared/SmallTag';
 import { Timer } from '@shared/Timer';
 import { ApplicationStatus } from '@typedefs/profile';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { RiArrowRightUpLine, RiLink, RiLinkUnlink, RiTimeLine } from 'react-icons/ri';
 import { ComputeParam, License } from 'typedefs/blockchain';
@@ -130,11 +130,19 @@ function LicensesPageHeader({
             ),
         [licenses],
     );
-    const [rewardsPoA, isLoadingRewardsPoA, rewardsPoAError] = useAwait(rewardsPoAPromise);
+    const [observedPoA, isLoadingRewardsPoA, observedPoAError] = useAwait(rewardsPoAPromise);
+    const epoch = getCurrentEpoch();
+    const walletScope = JSON.stringify([walletClient?.account.address, publicClient?.chain?.id]);
+    const activeWalletScope = useRef(walletScope);
+    useEffect(() => { activeWalletScope.current = walletScope; }, [walletScope]);
+    // A timer render can occur while the current wallet still holds the previous batch's promises.
+    const isCurrentBatch = licenses.every((license) => !license.isLinked || license.rewardsEpoch === epoch);
+    const rewardsPoA = isCurrentBatch ? observedPoA : undefined;
+    const rewardsPoAError = isCurrentBatch ? observedPoAError : undefined;
 
     // Cache only a display total, scoped to the wallet, chain, epoch and the chain state which produced it.
     const lastGoodScope = JSON.stringify([
-        walletClient?.account.address, publicClient?.chain?.id, getCurrentEpoch(),
+        walletScope, epoch,
         licenses.map((license) => [
             license.type, String(license.licenseId), license.nodeAddress, String(license.lastClaimEpoch),
             String(license.totalClaimedAmount), String(license.totalAssignedAmount),
@@ -204,6 +212,7 @@ function LicensesPageHeader({
             return;
         }
 
+        if (!isCurrentBatch || getCurrentEpoch() !== epoch) return;
         try {
             setClaimingAllRewardsPoA(true);
 
@@ -212,6 +221,8 @@ function LicensesPageHeader({
                 getClaimTxParams('MND'),
                 getClaimTxParams('GND'),
             ]);
+            // A wallet switch or epoch rollover during proof resolution invalidates this submission.
+            if (getCurrentEpoch() !== epoch || activeWalletScope.current !== walletScope) return;
             const txParamsMndAndGnd = [...txParamsMND, ...txParamsGND];
 
             if (!txParamsND.length && !txParamsMndAndGnd.length) {
