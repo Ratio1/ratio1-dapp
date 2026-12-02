@@ -43,11 +43,18 @@ const requireSignedAvailability = async (
     [from, to]: [number, number],
     authorizedOracles: () => Promise<Set<string>>,
 ): Promise<types.OraclesAvailabilityResult> => {
-    // Edge annotates an unknown node even when it supplies a contract-compatible signed zero.
-    const unknownNode = `unknown:${address.toLowerCase()}`;
-    const unknownZero = row.error?.toLowerCase() === `[no internal node address found]:  ${unknownNode}` &&
-        row.node?.toLowerCase() === unknownNode;
-    if (row.error && !unknownZero) throw new Error(row.error);
+    // Unknown locators require Edge's complete signed-zero envelope even when the diagnostic is missing.
+    const locator = typeof row.node === 'string' ? row.node.toLowerCase() : undefined;
+    const isUnknownNode = locator?.startsWith('unknown:');
+    if (isUnknownNode) {
+        const expectedLocator = `unknown:${address.toLowerCase()}`;
+        const diagnostic = `[no internal node address found]:  ${expectedLocator}`;
+        if (locator !== expectedLocator || typeof row.error !== 'string' || row.error.toLowerCase() !== diagnostic) {
+            throw new Error('Oracle returned an incomplete unknown-node response');
+        }
+    } else if (row.error) {
+        throw new Error(row.error);
+    }
     if (row.node_eth_address?.toLowerCase() !== address.toLowerCase() || row.from_epoch !== from || row.to_epoch !== to) {
         throw new Error('Oracle returned a different node or epoch range');
     }
@@ -62,7 +69,7 @@ const requireSignedAvailability = async (
         row.packed_availabilities?.toLowerCase() !== packedAvailabilitiesFromValues(row.epochs_vals)) {
         throw new Error('Oracle returned incomplete claim data');
     }
-    if (unknownZero) {
+    if (isUnknownNode) {
         // Verify the exact zero range against the same EIP-191 message and oracle registry used for claims.
         if (row.epochs_vals.some((value) => value !== 0)) throw new Error('Oracle returned nonzero data for an unknown node');
         const hash = keccak256(encodePacked(

@@ -55,7 +55,7 @@ describe('licence rewards and signed claim inputs', () => {
         expect(readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: 'getOraclesDetails' }));
     });
 
-    it.each(['wrong signer', 'wrong node', 'wrong range', 'unsigned', 'nonzero', 'wrong marker'])(
+    it.each(['wrong signer', 'wrong node', 'wrong range', 'unsigned', 'nonzero', 'wrong marker', 'missing marker', 'empty marker', 'wrong locator'])(
         'refuses a signed zero candidate with the %s',
         async (invalid) => {
             const node = address(1);
@@ -65,8 +65,9 @@ describe('licence rewards and signed claim inputs', () => {
             const from = invalid === 'wrong range' ? 98n : 99n;
             const hash = keccak256(encodePacked(['address', 'uint256', 'uint256', 'bytes'], [signedNode, from, 99n, '0x00']));
             const signature = await signer.signMessage({ message: { raw: hash } });
-            const row = { ...signed(node), node: `unknown:${node}`,
-                error: `[No internal node address found]:  unknown:${invalid === 'wrong marker' ? address(6) : node}`,
+            const annotation = `[No internal node address found]:  unknown:${invalid === 'wrong marker' ? address(6) : node}`;
+            const row = { ...signed(node), node: `unknown:${invalid === 'wrong locator' ? address(6) : node}`,
+                error: invalid === 'missing marker' ? undefined : invalid === 'empty marker' ? '' : annotation,
                 epochs_vals: invalid === 'nonzero' ? [255] : [0],
                 packed_availabilities: invalid === 'nonzero' ? '0xff' as const : '0x00' as const,
                 eth_addresses: [signer.address], eth_signatures: invalid === 'unsigned' ? [] : [signature],
@@ -76,6 +77,9 @@ describe('licence rewards and signed claim inputs', () => {
             const [licenseRow] = linked([license(1, 99n)]);
             await expect(licenseRow.ethSignatures).rejects.toThrow();
             await expect(licenseRow.rewards).rejects.toThrow();
+            if (['wrong marker', 'missing marker', 'empty marker', 'wrong locator'].includes(invalid)) {
+                expect(readContract).not.toHaveBeenCalled(); // Reject incomplete identity before reading the registry.
+            }
         },
     );
 
@@ -143,6 +147,7 @@ describe('licence rewards and signed claim inputs', () => {
         expect(await rows[0].ethSignatures).toEqual(signed(address(1)).eth_signatures);
         expect(await rows[0].packedAvailabilities).toBe('0xff');
         expect(readContract).toHaveBeenCalledTimes(2);
+        expect(readContract).not.toHaveBeenCalledWith(expect.objectContaining({ functionName: 'getOraclesDetails' }));
     });
 
     it.each([
