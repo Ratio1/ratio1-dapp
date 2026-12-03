@@ -39,6 +39,21 @@ const linked = (inputs: (BaseNDLicense | BaseMNDLicense | BaseGNDLicense)[]) =>
 beforeEach(() => { vi.resetAllMocks(); clock.epoch = 100; });
 
 describe('licence rewards and signed claim inputs', () => {
+    it('reports the known node as syncing only while the requested closed epoch is ahead of the oracle', async () => {
+        const node = address(1);
+        const row = { node: '0xai_fixture', node_eth_address: node, node_alias: 'test', node_is_online: true,
+            error: 'No epochs found for the given node' } as OraclesAvailabilityResult;
+        for (const [synced, syncing] of [[98, true], [99, false], [undefined, false]] as const) {
+            batch.mockResolvedValue(Object.assign(result({ [node]: row }), {
+                server_current_epoch: 100, server_last_synced_epoch: synced,
+            }));
+            const [licenseRow] = linked([license(1, 99n)]);
+            if (syncing) await expect(licenseRow.rewards).resolves.toBeUndefined();
+            else await expect(licenseRow.rewards).rejects.toThrow();
+            await expect(licenseRow.ethSignatures).rejects.toThrow();
+        }
+    });
+
     it('supplies authorized zero availability for unlinking or relinking an unknown node', async () => {
         const node = address(1);
         const signer = privateKeyToAccount(`0x${'01'.repeat(32)}`);

@@ -8,6 +8,7 @@ import { config, environment, getCurrentEpoch, getNextEpochTimestamp } from '@li
 import { AuthenticationContextType, useAuthenticationContext } from '@lib/contexts/authentication';
 import { BlockchainContextType, useBlockchainContext } from '@lib/contexts/blockchain';
 import useAwait from '@lib/useAwait';
+import { useRewardsRetry } from '@lib/useRewardsRetry';
 import { fBI, fN, getValueWithLabel } from '@lib/utils';
 import { BorderedCard } from '@shared/cards/BorderedCard';
 import CustomTabs from '@shared/CustomTabs';
@@ -139,6 +140,8 @@ function LicensesPageHeader({
     const isCurrentBatch = licenses.every((license) => !license.isLinked || license.rewardsEpoch === epoch);
     const rewardsPoA = isCurrentBatch ? observedPoA : undefined;
     const rewardsPoAError = isCurrentBatch ? observedPoAError : undefined;
+    useRewardsRetry(Boolean(authenticated && walletClient?.account.address && !isLoadingRewardsPoA && rewardsPoA === undefined),
+        walletScope, fetchLicenses);
 
     // Cache only a display total, scoped to the wallet, chain, epoch and the chain state which produced it.
     const lastGoodScope = JSON.stringify([

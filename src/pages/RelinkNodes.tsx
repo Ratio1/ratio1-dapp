@@ -10,6 +10,7 @@ import { AuthenticationContextType, useAuthenticationContext } from '@lib/contex
 import { BlockchainContextType, useBlockchainContext } from '@lib/contexts/blockchain';
 import { routePath } from '@lib/routes/route-paths';
 import useNodeKeyRotations from '@lib/useNodeKeyRotations';
+import { useRewardsRetry } from '@lib/useRewardsRetry';
 import { DetailedAlert } from '@shared/DetailedAlert';
 import EmptyData from '@shared/EmptyData';
 import { ConnectKitButton } from 'connectkit';
@@ -38,7 +39,7 @@ function RelinkNodes() {
     // Address typed for each license; missing means the announced one (or none).
     const [edited, setEdited] = useState<Record<string, string>>({});
     // Unclaimed PoA rewards of each license; missing while loading.
-    const [poaRewards, setPoaRewards] = useState<Record<string, bigint | undefined>>({});
+    const [poaRewards, setPoaRewards] = useState(new Map<License, bigint | 'syncing' | 'unavailable'>());
     const [isSubmitting, setSubmitting] = useState<boolean>(false);
 
     useEffect(() => {
@@ -49,11 +50,21 @@ function RelinkNodes() {
 
     useEffect(() => {
         let isCancelled = false;
-        Promise.all(items.map(({ license }) => (license.isLinked ? license.rewards : Promise.resolve(0n)))).then((values) => {
-            if (!isCancelled) {
-                setPoaRewards(Object.fromEntries(items.map(({ license }, index) => [itemKey(license), values[index]])));
-            }
-        });
+        setPoaRewards(new Map()); // Fresh objects from the wallet cannot inherit a previous observation for the same ID.
+        for (const { license } of items) {
+            const record = (value: bigint | 'syncing' | 'unavailable') => {
+                if (!isCancelled) setPoaRewards((prior) => new Map(prior).set(license, value));
+            };
+            const checked = license.isLinked ? license.rewards.then(async (amount) => {
+                if (license.rewardsEpoch !== getCurrentEpoch()) return undefined;
+                if (amount === 0n && needsGhostClaim(license)) {
+                    // A chain-confirmed zero alone cannot sign the claim required before unlinking this license.
+                    await Promise.all([license.fromEpoch, license.toEpoch, license.packedAvailabilities, license.ethSignatures]);
+                }
+                return amount;
+            }) : Promise.resolve(0n);
+            checked.then((amount) => record(amount ?? 'syncing'), () => record('unavailable')); // Each row settles independently.
+        }
         return () => {
             isCancelled = true;
         };
@@ -84,11 +95,15 @@ function RelinkNodes() {
 
     // Rewards the owner must claim first: job (PoAI) rewards of the old node address cannot be claimed after
     // the relink, and the link modal also asks for PoA rewards to be claimed first.
-    const hasPendingRewards = (license: License) =>
-        (poaRewards[itemKey(license)] ?? 0n) > 0n ||
-        (license.type === 'ND' && (license.usdcPoaiRewards > 0n || license.r1PoaiRewards > 0n));
+    const hasPendingRewards = (license: License) => {
+        const amount = poaRewards.get(license);
+        return (typeof amount === 'bigint' && amount > 0n) ||
+            (license.type === 'ND' && (license.usdcPoaiRewards > 0n || license.r1PoaiRewards > 0n));
+    };
 
-    const isLoadingRewards = selected.some(({ license }) => poaRewards[itemKey(license)] === undefined);
+    const isLoadingRewards = selected.some(({ license }) => typeof poaRewards.get(license) !== 'bigint');
+    const needsRefresh = items.some(({ license }) => typeof poaRewards.get(license) === 'string');
+    useRewardsRetry(Boolean(authenticated && address && publicClient && needsRefresh), JSON.stringify([address, publicClient?.chain?.id]), fetchLicenses);
     const licensesWithPendingRewards = selected.filter(({ license }) => hasPendingRewards(license));
     const ghostClaimCount = selected.filter(({ license }) => needsGhostClaim(license)).length;
     const canRelink =
@@ -285,6 +300,8 @@ function RelinkNodes() {
                             </span>
                         </div>
 
+                        {poaRewards.get(item.license) === 'unavailable' && <p role="status">Rewards unavailable. Clear this address to relink other licenses.</p>}
+                        {poaRewards.get(item.license) === 'syncing' && <p role="status">Syncing oracles</p>}
                         <Input
                             id={`relink-${itemKey(item.license)}`}
                             aria-label={`New node address for ${item.license.type} #${Number(item.license.licenseId)}`}

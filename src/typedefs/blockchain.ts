@@ -104,6 +104,7 @@ type OraclesDefaultResult = {
     server_version: string;
     server_time: string;
     server_current_epoch: number;
+    server_last_synced_epoch?: number; // Older oracle responses can omit their last completed sync.
     server_uptime: string;
     query_time?: number;
     EE_SIGN: string;

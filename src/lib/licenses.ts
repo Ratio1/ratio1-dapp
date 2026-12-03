@@ -134,11 +134,25 @@ export const getLicensesWithNodesAndRewards = (
             if (!row) throw new Error('Oracle did not return the requested node');
             return row;
         });
-        const signedAvailability = observeDeferred(availability.then((row) => {
+        const rewardsAvailability = observeDeferred(result.then((batch) => {
+            const row = batch[license.nodeAddress];
+            if (!row) throw new Error('Oracle did not return the requested node');
             if (Number(license.lastClaimEpoch) > currentEpoch) {
                 throw new Error('The on-chain claim is ahead of the wallet epoch');  // Wait for a consistent signing range.
             }
-            return requireSignedAvailability(row, license.nodeAddress, nodesWithRanges[license.nodeAddress], authorizedOracles);
+            const range = nodesWithRanges[license.nodeAddress];
+            const synced = batch.server_last_synced_epoch;
+            // Edge's no-history row also occurs after sync. Only the matching known node and a pending closed epoch explain rollover.
+            if (row.error === 'No epochs found for the given node' && row.node_eth_address?.toLowerCase() === license.nodeAddress.toLowerCase() &&
+                typeof row.node === 'string' && /^(?:0xai_|aixp_)/i.test(row.node) && row.epochs === undefined &&
+                row.epochs_vals === undefined && row.eth_signatures === undefined &&
+                typeof synced === 'number' && Number.isSafeInteger(synced) && synced >= 0 && synced < range[1] &&
+                Number.isSafeInteger(batch.server_current_epoch) && range[1] < batch.server_current_epoch) return undefined;
+            return requireSignedAvailability(row, license.nodeAddress, range, authorizedOracles);
+        }));
+        const signedAvailability = observeDeferred(rewardsAvailability.then((row) => {
+            if (!row) throw new Error('The oracles are still syncing the requested epochs.'); // Claims always need a complete signed range.
+            return row;
         }));
         // Metadata can still describe the node when its requested claim range is unavailable.
         const field = <K extends keyof types.OraclesAvailabilityResult>(key: K, source = signedAvailability) =>
@@ -148,12 +162,12 @@ export const getLicensesWithNodesAndRewards = (
 
         switch (license.type) {
             case 'ND':
-                rewards = getNdRewards(license, signedAvailability, config.ndVestingEpochs, currentEpoch);
+                rewards = getNdRewards(license, rewardsAvailability, config.ndVestingEpochs, currentEpoch);
                 break;
 
             case 'GND':
             case 'MND': {
-                rewardsBreakdown = getMndOrGndRewardsBreakdown(license, signedAvailability, publicClient, currentEpoch);
+                rewardsBreakdown = getMndOrGndRewardsBreakdown(license, rewardsAvailability, publicClient, currentEpoch);
                 rewards = rewardsBreakdown.then((breakdown) =>
                     breakdown ? breakdown.rewardsAmount + breakdown.carryoverAmount : undefined,
                 );
@@ -192,7 +206,7 @@ const firstEpochToClaim = (license: BaseGNDLicense | BaseMNDLicense | BaseNDLice
 
 const getNdRewards = async (
     license: BaseNDLicense,
-    availability: Promise<types.OraclesAvailabilityResult>,
+    availability: Promise<types.OraclesAvailabilityResult | undefined>,
     vestingEpochs: number,
     currentEpoch: number,
 ): Promise<bigint | undefined> => {
@@ -204,7 +218,9 @@ const getNdRewards = async (
     }
     if (epochsToClaim < 0) return undefined;  // A lagging wallet clock cannot establish the outstanding amount.
 
-    const { epochs, epochs_vals } = await availability;
+    const row = await availability;
+    if (!row) return undefined; // A pending sync cannot establish a monetary amount.
+    const { epochs, epochs_vals } = row;
     if (epochsToClaim !== epochs?.length || epochsToClaim !== epochs_vals?.length) {
         // Oracles are still syncing
         return undefined;
@@ -228,7 +244,7 @@ const getNdRewards = async (
 
 const getMndOrGndRewardsBreakdown = async (
     license: BaseMNDLicense | BaseGNDLicense,
-    availability: Promise<types.OraclesAvailabilityResult>,
+    availability: Promise<types.OraclesAvailabilityResult | undefined>,
     publicClient: PublicClient,
     currentEpoch: number,
 ): Promise<types.MndRewardsBreakdown | undefined> => {
@@ -245,7 +261,9 @@ const getMndOrGndRewardsBreakdown = async (
         };
     }
 
-    const { epochs, epochs_vals } = await availability;
+    const row = await availability;
+    if (!row) return undefined; // A pending sync cannot establish a monetary amount.
+    const { epochs, epochs_vals } = row;
     if (epochsToClaim !== epochs?.length || epochsToClaim !== epochs_vals?.length) {
         // Oracles are still syncing
         return undefined;

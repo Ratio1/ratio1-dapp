@@ -5,12 +5,13 @@ import { AuthenticationContextType, useAuthenticationContext } from '@lib/contex
 import { BlockchainContextType, useBlockchainContext } from '@lib/contexts/blockchain';
 import { routePath } from '@lib/routes/route-paths';
 import useAwait from '@lib/useAwait';
+import { useRewardsRetry } from '@lib/useRewardsRetry';
 import { fBI, getVerificationTypeLabel } from '@lib/utils';
 import { BigCard } from '@shared/BigCard';
 import SyncingOraclesTag from '@shared/SyncingOraclesTag';
 import { ApplicationStatus } from '@typedefs/profile';
 import { formatDistanceToNow } from 'date-fns';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { RiArrowRightUpLine, RiErrorWarningLine, RiTimeLine } from 'react-icons/ri';
 import { Link } from 'react-router-dom';
 import { formatUnits } from 'viem';
@@ -34,27 +35,18 @@ function Dashboard() {
     const { address } = isUsingDevAddress ? getDevAddress() : useAccount();
     const publicClient = usePublicClient();
 
-    const [isEpochTransitioning, setEpochTransitioning] = useState<boolean>(false);
-
-    // Proof of Availability
-    const rewardsPoAPromise: Promise<bigint | undefined> = useMemo(
-        () =>
-            Promise.all(licenses.filter((license) => license.isLinked).map((license) => license.rewards)).then(
-                (rewardsArray) => {
-                    const isError = rewardsArray.some((amount) => amount === undefined);
-
-                    if (isError) {
-                        setEpochTransitioning(true);
-                        return undefined;
-                    } else {
-                        setEpochTransitioning(false);
-                        return rewardsArray.reduce((acc, val) => (acc as bigint) + (val ?? 0n), 0n);
-                    }
-                },
-            ),
+    const rewardsPoAPromise = useMemo(() =>
+        Promise.all(licenses.filter((license) => license.isLinked).map((license) => license.rewards)).then((amounts) =>
+            amounts.some((amount) => amount === undefined) ? undefined : amounts.reduce<bigint>((sum, amount) => sum + (amount ?? 0n), 0n)),
         [licenses],
     );
-    const [rewardsPoA, isLoadingRewardsPoA] = useAwait(rewardsPoAPromise);
+    const [observed, isLoadingRewardsPoA, observedError] = useAwait(rewardsPoAPromise);
+    const epoch = getCurrentEpoch();
+    const currentBatch = licenses.every((license) => !license.isLinked || license.rewardsEpoch === epoch);
+    const rewardsPoA = currentBatch ? observed : undefined; // A late prior-epoch balance cannot authorize a current display.
+    const rewardsError = currentBatch ? observedError : undefined;
+    useRewardsRetry(Boolean(authenticated && address && publicClient && !isLoadingRewardsPoA && rewardsPoA === undefined),
+        JSON.stringify([address, publicClient?.chain?.id]), fetchLicenses);
 
     // Proof of AI
     const rewardsPoAI = useMemo(
@@ -73,16 +65,6 @@ function Dashboard() {
             fetchLicenses();
         }
     }, [publicClient, address, authenticated]);
-
-    // Epoch transition
-    useEffect(() => {
-        if (!isLoadingRewardsPoA && isEpochTransitioning) {
-            // Refresh licenses every minute to check if the epoch transition is over, which will also trigger a new rewards fetch
-            setTimeout(() => {
-                fetchLicenses();
-            }, 60000);
-        }
-    }, [isLoadingRewardsPoA, isEpochTransitioning]);
 
     const isBuyingDisabled = (): boolean =>
         !authenticated ||
@@ -131,6 +113,8 @@ function Dashboard() {
                                 <div className="text-xl font-semibold leading-6 text-primary">
                                     {isLoadingRewardsPoA ? (
                                         <div>...</div>
+                                    ) : rewardsError ? (
+                                        <span>Unavailable</span>
                                     ) : rewardsPoA === undefined ? (
                                         <SyncingOraclesTag />
                                     ) : (
