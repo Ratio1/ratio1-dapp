@@ -11,7 +11,7 @@ vi.mock('wagmi', () => ({ usePublicClient: () => fixture.client, useAccount: () 
     useWalletClient: () => ({ data: { account: { address: '0x123' } } }) }));
 vi.mock('@lib/config', async (original) => ({ ...(await original<typeof import('@lib/config')>()), getCurrentEpoch: () => fixture.epoch }));
 vi.mock('@lib/contexts/authentication', () => ({ useAuthenticationContext: () => ({ authenticated: true }) }));
-vi.mock('@lib/contexts/blockchain', () => ({ useBlockchainContext: () => ({ licenses: fixture.licenses, fetchLicenses: fixture.fetch,
+vi.mock('@lib/contexts/blockchain', () => ({ useBlockchainContext: () => ({ licenses: fixture.licenses, licensesEpoch: fixture.epoch, fetchLicenses: fixture.fetch,
     r1Balance: 0n, fetchPriceTiers: vi.fn(), fetchR1Balance: vi.fn(), priceTiers: [] }) }));
 vi.mock('@components/Tiers', () => ({ default: () => null }));
 vi.mock('connectkit', () => ({ ConnectKitButton: () => null }));

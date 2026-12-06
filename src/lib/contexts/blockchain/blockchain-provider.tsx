@@ -2,7 +2,7 @@ import { ERC20Abi } from '@blockchain/ERC20';
 import { MNDContractAbi } from '@blockchain/MNDContract';
 import { NDContractAbi } from '@blockchain/NDContract';
 import { useDisclosure } from '@heroui/modal';
-import { config, getDevAddress, isUsingDevAddress } from '@lib/config';
+import { config, getCurrentEpoch, getDevAddress, isUsingDevAddress } from '@lib/config';
 import { BaseGNDLicense, BaseMNDLicense, BaseNDLicense, getLicensesWithNodesAndRewards } from '@lib/licenses';
 import { INITIAL_TIERS_STATE, isZeroAddress } from '@lib/utils';
 import { partition } from 'lodash';
@@ -21,7 +21,8 @@ const EMPTY_LICENSES: License[] = [];
 export const BlockchainProvider = ({ children }) => {
     // Licenses
     const [licenses, setLicenses] = useState<License[]>([]);
-    const [licensesScope, setLicensesScope] = useState<string>();
+    // Track freshness even for wallets that have no linked licenses.
+    const [licenseSnapshot, setLicenseSnapshot] = useState<{ scope: string; epoch: number }>();
     // Consecutive refreshes can complete out of order while a wallet or chain is changing.
     const licenseRequest = useRef(0);
     const [isLoadingLicenses, setLoadingLicenses] = useState<boolean>(false);
@@ -42,6 +43,7 @@ export const BlockchainProvider = ({ children }) => {
     const { address } = isUsingDevAddress ? getDevAddress() : useAccount();
     const publicClient = usePublicClient();
     const activeLicenseScope = `${publicClient?.chain?.id}:${address?.toLowerCase()}`;
+    const currentLicenseSnapshot = licenseSnapshot?.scope === activeLicenseScope ? licenseSnapshot : undefined;
     const isContractAccountCacheRef = useRef<Map<string, boolean | undefined>>(new Map());
 
     useEffect(() => {
@@ -199,6 +201,7 @@ export const BlockchainProvider = ({ children }) => {
         }
 
         const request = ++licenseRequest.current;
+        const requestEpoch = getCurrentEpoch(); // Keep the chain snapshot tied to the epoch in which it was requested.
         if (!useSilentUpdate) {
             setLoadingLicenses(true);
         }
@@ -281,7 +284,7 @@ export const BlockchainProvider = ({ children }) => {
 
             console.log('Fetched licenses', licenses);
             if (request === licenseRequest.current) {
-                setLicensesScope(activeLicenseScope);
+                setLicenseSnapshot({ scope: activeLicenseScope, epoch: requestEpoch });
                 setLicenses(licenses);
             }
         } catch (error) {
@@ -313,7 +316,8 @@ export const BlockchainProvider = ({ children }) => {
             value={{
                 watchTx,
                 // Publish only the response fetched for the connected wallet and chain.
-                licenses: licensesScope === activeLicenseScope ? licenses : EMPTY_LICENSES,
+                licenses: currentLicenseSnapshot ? licenses : EMPTY_LICENSES,
+                licensesEpoch: currentLicenseSnapshot?.epoch,
                 isLoadingLicenses,
                 fetchLicenses,
                 setLicenses,
