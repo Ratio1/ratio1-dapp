@@ -27,6 +27,9 @@ type LicenseWithNodeInfo = BaseLicense & {
 } & (
         | {
               isLinked: true;
+              // Time of the batch for the display snapshot. Claim data always comes from its promises.
+              rewardsCheckedAt?: number;
+              rewardsEpoch?: number;
               alias: Promise<string | undefined>;
               rewards: Promise<bigint | undefined>;
               rewardsBreakdown?: Promise<MndRewardsBreakdown | undefined>;
@@ -75,6 +78,8 @@ type ComputeParam = {
 };
 
 type OraclesAvailabilityResult = {
+    // A batch may contain an error for one node alongside successful signed siblings.
+    error?: string;
     node: string;
     node_alias: string;
     node_eth_address: EthAddress;
@@ -99,6 +104,7 @@ type OraclesDefaultResult = {
     server_version: string;
     server_time: string;
     server_current_epoch: number;
+    server_last_synced_epoch?: number; // Older oracle responses can omit their last completed sync.
     server_uptime: string;
     query_time?: number;
     EE_SIGN: string;

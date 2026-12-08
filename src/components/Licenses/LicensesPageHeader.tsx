@@ -4,10 +4,11 @@ import { PoAIContractAbi } from '@blockchain/PoAIContract';
 import { Button } from '@heroui/button';
 import { useDisclosure } from '@heroui/modal';
 import { getContractErrorMessage, simulateAndWriteContract } from '@lib/blockchain/contract-write';
-import { config, environment, getNextEpochTimestamp } from '@lib/config';
+import { config, environment, getCurrentEpoch, getNextEpochTimestamp } from '@lib/config';
 import { AuthenticationContextType, useAuthenticationContext } from '@lib/contexts/authentication';
 import { BlockchainContextType, useBlockchainContext } from '@lib/contexts/blockchain';
 import useAwait from '@lib/useAwait';
+import { useRewardsRetry } from '@lib/useRewardsRetry';
 import { fBI, fN, getValueWithLabel } from '@lib/utils';
 import { BorderedCard } from '@shared/cards/BorderedCard';
 import CustomTabs from '@shared/CustomTabs';
@@ -15,7 +16,7 @@ import { DualTxsModal } from '@shared/DualTxsModal';
 import { SmallTag } from '@shared/SmallTag';
 import { Timer } from '@shared/Timer';
 import { ApplicationStatus } from '@typedefs/profile';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { RiArrowRightUpLine, RiLink, RiLinkUnlink, RiTimeLine } from 'react-icons/ri';
 import { ComputeParam, License } from 'typedefs/blockchain';
@@ -130,7 +131,37 @@ function LicensesPageHeader({
             ),
         [licenses],
     );
-    const [rewardsPoA, isLoadingRewardsPoA, rewardsPoAError] = useAwait(rewardsPoAPromise);
+    const [observedPoA, isLoadingRewardsPoA, observedPoAError] = useAwait(rewardsPoAPromise);
+    const epoch = getCurrentEpoch();
+    const walletScope = JSON.stringify([walletClient?.account.address, publicClient?.chain?.id]);
+    const activeWalletScope = useRef(walletScope);
+    useEffect(() => { activeWalletScope.current = walletScope; }, [walletScope]);
+    // A timer render can occur while the current wallet still holds the previous batch's promises.
+    const isCurrentBatch = licenses.every((license) => !license.isLinked || license.rewardsEpoch === epoch);
+    const rewardsPoA = isCurrentBatch ? observedPoA : undefined;
+    const rewardsPoAError = isCurrentBatch ? observedPoAError : undefined;
+    useRewardsRetry(Boolean(authenticated && walletClient?.account.address && !isLoadingRewardsPoA && rewardsPoA === undefined),
+        walletScope, fetchLicenses);
+
+    // Cache only a display total, scoped to the wallet, chain, epoch and the chain state which produced it.
+    const lastGoodScope = JSON.stringify([
+        walletScope, epoch,
+        licenses.map((license) => [
+            license.type, String(license.licenseId), license.nodeAddress, String(license.lastClaimEpoch),
+            String(license.totalClaimedAmount), String(license.totalAssignedAmount),
+            ...(license.type === 'ND' ? [] : [String(license.firstMiningEpoch), String(license.awbBalance)]),
+        ]),
+    ]);
+    const [lastGoodPoA, setLastGoodPoA] = useState<{ scope: string; amount: bigint; at: Date }>();
+    useEffect(() => {
+        if (!walletClient?.account.address || isLoadingRewardsPoA || rewardsPoA === undefined || rewardsPoAError) return;
+        const times = licenses.filter((license) => license.isLinked).map((license) => license.rewardsCheckedAt ?? 0);
+        // Local UI state changes can re-use the original promises. Keep the original observation time.
+        if (times.length && times.every((at) => at > 0)) {
+            setLastGoodPoA({ scope: lastGoodScope, amount: rewardsPoA, at: new Date(Math.min(...times)) });
+        }
+    }, [lastGoodScope, walletClient?.account.address, licenses, rewardsPoA, rewardsPoAError, isLoadingRewardsPoA]);
+    const previousPoA = lastGoodPoA?.scope === lastGoodScope ? lastGoodPoA : undefined;
 
     const releasedAmountPoA = useMemo(
         () => licenses.reduce((acc, license) => acc + license.totalClaimedAmount, 0n),
@@ -184,6 +215,7 @@ function LicensesPageHeader({
             return;
         }
 
+        if (!isCurrentBatch || getCurrentEpoch() !== epoch) return;
         try {
             setClaimingAllRewardsPoA(true);
 
@@ -192,6 +224,8 @@ function LicensesPageHeader({
                 getClaimTxParams('MND'),
                 getClaimTxParams('GND'),
             ]);
+            // A wallet switch or epoch rollover during proof resolution invalidates this submission.
+            if (getCurrentEpoch() !== epoch || activeWalletScope.current !== walletScope) return;
             const txParamsMndAndGnd = [...txParamsMND, ...txParamsGND];
 
             if (!txParamsND.length && !txParamsMndAndGnd.length) {
@@ -439,7 +473,10 @@ function LicensesPageHeader({
                                 role="alert"
                                 className="flex flex-wrap items-center justify-between gap-2 text-sm text-red-600"
                             >
-                                <span>Could not load PoA rewards. Please retry.</span>
+                                <span>
+                                    Current oracle availability is unavailable. Your on-chain claims are unaffected.
+                                    {previousPoA && ` Last confirmed: ${fBI(previousPoA.amount, 18)} R1 at ${previousPoA.at.toLocaleTimeString()}.`}
+                                </span>
                                 <Button size="sm" variant="light" onPress={() => fetchLicenses()} isLoading={isLoadingLicenses}>
                                     Retry rewards
                                 </Button>
