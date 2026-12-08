@@ -5,12 +5,13 @@ import { AuthenticationContextType, useAuthenticationContext } from '@lib/contex
 import { BlockchainContextType, useBlockchainContext } from '@lib/contexts/blockchain';
 import { routePath } from '@lib/routes/route-paths';
 import useAwait from '@lib/useAwait';
+import { useRewardsRetry } from '@lib/useRewardsRetry';
 import { fBI, getVerificationTypeLabel } from '@lib/utils';
 import { BigCard } from '@shared/BigCard';
 import SyncingOraclesTag from '@shared/SyncingOraclesTag';
 import { ApplicationStatus } from '@typedefs/profile';
 import { formatDistanceToNow } from 'date-fns';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RiArrowRightUpLine, RiErrorWarningLine, RiTimeLine } from 'react-icons/ri';
 import { Link } from 'react-router-dom';
 import { formatUnits } from 'viem';
@@ -19,6 +20,7 @@ import { useAccount, usePublicClient } from 'wagmi';
 function Dashboard() {
     const {
         licenses,
+        licensesEpoch,
         fetchLicenses,
         r1Balance,
         fetchR1Balance,
@@ -34,27 +36,59 @@ function Dashboard() {
     const { address } = isUsingDevAddress ? getDevAddress() : useAccount();
     const publicClient = usePublicClient();
 
-    const [isEpochTransitioning, setEpochTransitioning] = useState<boolean>(false);
+    const [epoch, setEpoch] = useState(getCurrentEpoch);
+    useEffect(() => {
+        let timer: ReturnType<typeof setTimeout>;
+        const updateEpoch = () => {
+            clearTimeout(timer);
+            const nextBoundary = getNextEpochTimestamp().getTime();
+            setEpoch(getCurrentEpoch()); // A wake after multiple boundaries reads the current epoch directly.
+            timer = setTimeout(updateEpoch, Math.max(1, nextBoundary - Date.now()));
+        };
+        const onVisible = () => {
+            if (document.visibilityState === 'visible') updateEpoch();
+        };
+        updateEpoch();
+        document.addEventListener('visibilitychange', onVisible);
+        window.addEventListener('focus', updateEpoch);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener('visibilitychange', onVisible);
+            window.removeEventListener('focus', updateEpoch);
+        };
+    }, []);
 
-    // Proof of Availability
-    const rewardsPoAPromise: Promise<bigint | undefined> = useMemo(
-        () =>
-            Promise.all(licenses.filter((license) => license.isLinked).map((license) => license.rewards)).then(
-                (rewardsArray) => {
-                    const isError = rewardsArray.some((amount) => amount === undefined);
+    const scope = authenticated && address && publicClient ? JSON.stringify([address.toLowerCase(), publicClient.chain?.id, epoch]) : undefined;
+    const fetchCurrentLicenses = useRef(fetchLicenses);
+    useEffect(() => { fetchCurrentLicenses.current = fetchLicenses; }, [fetchLicenses]);
+    const inFlight = useRef<{ scope: string; promise: Promise<unknown> }>();
+    const refreshRewards = useCallback(async () => {
+        // A retry scheduled before rollover must leave the new epoch to its own refresh.
+        if (!scope || getCurrentEpoch() !== epoch) return;
+        if (inFlight.current?.scope === scope) return inFlight.current.promise;
 
-                    if (isError) {
-                        setEpochTransitioning(true);
-                        return undefined;
-                    } else {
-                        setEpochTransitioning(false);
-                        return rewardsArray.reduce((acc, val) => (acc as bigint) + (val ?? 0n), 0n);
-                    }
-                },
-            ),
+        const promise = fetchCurrentLicenses.current();
+        inFlight.current = { scope, promise }; // Share a chain refresh for the same wallet, chain and epoch.
+        try {
+            await promise;
+        } finally {
+            if (inFlight.current?.promise === promise) inFlight.current = undefined;
+        }
+    }, [epoch, scope]);
+
+    const rewardsPoAPromise = useMemo(() =>
+        Promise.all(licenses.filter((license) => license.isLinked).map((license) => license.rewards)).then((amounts) =>
+            amounts.some((amount) => amount === undefined) ? undefined : amounts.reduce<bigint>((sum, amount) => sum + (amount ?? 0n), 0n)),
         [licenses],
     );
-    const [rewardsPoA, isLoadingRewardsPoA] = useAwait(rewardsPoAPromise);
+    const [observed, awaitingRewards, observedError] = useAwait(rewardsPoAPromise);
+    // A previous wallet or epoch must never contribute an amount, including an empty pre-load list.
+    const currentBatch = Boolean(scope && licensesEpoch === epoch &&
+        licenses.every((license) => !license.isLinked || license.rewardsEpoch === epoch));
+    const isLoadingRewardsPoA = currentBatch && awaitingRewards;
+    const rewardsPoA = currentBatch ? observed : undefined;
+    const rewardsError = currentBatch ? observedError : undefined;
+    useRewardsRetry(Boolean(scope && !isLoadingRewardsPoA && rewardsPoA === undefined), scope ?? '', refreshRewards);
 
     // Proof of AI
     const rewardsPoAI = useMemo(
@@ -69,20 +103,9 @@ function Dashboard() {
     }, []);
 
     useEffect(() => {
-        if (publicClient && address && authenticated) {
-            fetchLicenses();
-        }
-    }, [publicClient, address, authenticated]);
-
-    // Epoch transition
-    useEffect(() => {
-        if (!isLoadingRewardsPoA && isEpochTransitioning) {
-            // Refresh licenses every minute to check if the epoch transition is over, which will also trigger a new rewards fetch
-            setTimeout(() => {
-                fetchLicenses();
-            }, 60000);
-        }
-    }, [isLoadingRewardsPoA, isEpochTransitioning]);
+        // Load on connection and each actual epoch change. The existing retry handles incomplete rewards.
+        void refreshRewards().catch((error: unknown) => console.error('[Rewards] Refresh failed', error));
+    }, [refreshRewards]);
 
     const isBuyingDisabled = (): boolean =>
         !authenticated ||
@@ -131,6 +154,8 @@ function Dashboard() {
                                 <div className="text-xl font-semibold leading-6 text-primary">
                                     {isLoadingRewardsPoA ? (
                                         <div>...</div>
+                                    ) : rewardsError ? (
+                                        <span>Unavailable</span>
                                     ) : rewardsPoA === undefined ? (
                                         <SyncingOraclesTag />
                                     ) : (
@@ -160,7 +185,7 @@ function Dashboard() {
                             <div className="text-base font-semibold leading-6 lg:text-lg">Current Epoch</div>
 
                             <div className="row gap-2.5">
-                                <div className="text-xl font-semibold leading-6">{getCurrentEpoch()}</div>
+                                <div className="text-xl font-semibold leading-6">{epoch}</div>
 
                                 <div className="web-only-block rounded-md bg-orange-100 px-2 py-1 text-sm font-medium tracking-wider text-orange-600">
                                     <div className="row gap-1">

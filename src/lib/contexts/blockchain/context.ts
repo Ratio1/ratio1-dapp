@@ -7,6 +7,7 @@ export interface BlockchainContextType {
 
     // Licenses
     licenses: License[];
+    licensesEpoch?: number; // Set only after a successful chain read for the connected address and chain.
     isLoadingLicenses: boolean;
     fetchLicenses: (useSilentUpdate?: boolean) => Promise<License[]>;
     setLicenses: React.Dispatch<React.SetStateAction<License[]>>;

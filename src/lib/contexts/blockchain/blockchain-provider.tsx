@@ -2,7 +2,7 @@ import { ERC20Abi } from '@blockchain/ERC20';
 import { MNDContractAbi } from '@blockchain/MNDContract';
 import { NDContractAbi } from '@blockchain/NDContract';
 import { useDisclosure } from '@heroui/modal';
-import { config, getDevAddress, isUsingDevAddress } from '@lib/config';
+import { config, getCurrentEpoch, getDevAddress, isUsingDevAddress } from '@lib/config';
 import { BaseGNDLicense, BaseMNDLicense, BaseNDLicense, getLicensesWithNodesAndRewards } from '@lib/licenses';
 import { INITIAL_TIERS_STATE, isZeroAddress } from '@lib/utils';
 import { partition } from 'lodash';
@@ -16,9 +16,15 @@ import { useAccount, usePublicClient } from 'wagmi';
 import { BlockchainContext } from './context';
 import { waitForSafeOrChainTransactionReceipt } from '@lib/safe';
 
+const EMPTY_LICENSES: License[] = [];
+
 export const BlockchainProvider = ({ children }) => {
     // Licenses
     const [licenses, setLicenses] = useState<License[]>([]);
+    // Track freshness even for wallets that have no linked licenses.
+    const [licenseSnapshot, setLicenseSnapshot] = useState<{ scope: string; epoch: number }>();
+    // Consecutive refreshes can complete out of order while a wallet or chain is changing.
+    const licenseRequest = useRef(0);
     const [isLoadingLicenses, setLoadingLicenses] = useState<boolean>(false);
 
     // R1 Balance
@@ -36,6 +42,8 @@ export const BlockchainProvider = ({ children }) => {
 
     const { address } = isUsingDevAddress ? getDevAddress() : useAccount();
     const publicClient = usePublicClient();
+    const activeLicenseScope = `${publicClient?.chain?.id}:${address?.toLowerCase()}`;
+    const currentLicenseSnapshot = licenseSnapshot?.scope === activeLicenseScope ? licenseSnapshot : undefined;
     const isContractAccountCacheRef = useRef<Map<string, boolean | undefined>>(new Map());
 
     useEffect(() => {
@@ -192,6 +200,8 @@ export const BlockchainProvider = ({ children }) => {
             return [];
         }
 
+        const request = ++licenseRequest.current;
+        const requestEpoch = getCurrentEpoch(); // Keep the chain snapshot tied to the epoch in which it was requested.
         if (!useSilentUpdate) {
             setLoadingLicenses(true);
         }
@@ -256,6 +266,8 @@ export const BlockchainProvider = ({ children }) => {
                     ),
             ]);
 
+            // A newer wallet refresh owns the batch and the visible result.
+            if (request !== licenseRequest.current) return [];
             const baseLicenses: (BaseGNDLicense | BaseMNDLicense | BaseNDLicense)[] = [...mndLicenses, ...ndLicenses];
 
             const [linked, notLinked] = partition(baseLicenses, (license) => !isZeroAddress(license.nodeAddress));
@@ -271,12 +283,17 @@ export const BlockchainProvider = ({ children }) => {
             ];
 
             console.log('Fetched licenses', licenses);
-            setLicenses(licenses);
+            if (request === licenseRequest.current) {
+                setLicenseSnapshot({ scope: activeLicenseScope, epoch: requestEpoch });
+                setLicenses(licenses);
+            }
         } catch (error) {
-            console.error(error);
-            toast.error('An error occurred while fetching licenses.');
+            if (request === licenseRequest.current) {
+                console.error(error);
+                toast.error('An error occurred while fetching licenses.');
+            }
         } finally {
-            setLoadingLicenses(false);
+            if (request === licenseRequest.current) setLoadingLicenses(false);
         }
 
         return licenses;
@@ -298,8 +315,9 @@ export const BlockchainProvider = ({ children }) => {
         <BlockchainContext.Provider
             value={{
                 watchTx,
-                // Licenses
-                licenses,
+                // Publish only the response fetched for the connected wallet and chain.
+                licenses: currentLicenseSnapshot ? licenses : EMPTY_LICENSES,
+                licensesEpoch: currentLicenseSnapshot?.epoch,
                 isLoadingLicenses,
                 fetchLicenses,
                 setLicenses,
