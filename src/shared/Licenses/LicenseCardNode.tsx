@@ -3,8 +3,9 @@ import { getNodeInfo } from '@lib/api/oracles';
 import useAwait from '@lib/useAwait';
 import { getR1ExplorerUrl } from '@lib/config';
 import { getShortAddressOrHash } from '@lib/utils';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
+import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { License } from 'typedefs/blockchain';
 import { LicenseSmallCard } from './LicenseSmallCard';
@@ -13,28 +14,40 @@ import { LicenseSmallCard } from './LicenseSmallCard';
 const UNKNOWN_NODE_ALIAS = 'missing_id';
 const UNKNOWN_NODE_ATTEMPTS = 8;
 
+class UnknownNodeError extends Error {}
+
 export const LicenseCardNode = ({ license }: { license: License }) => {
     // Every card observes the same wallet batch. The page refresh or explicit Retry supplies the next sample.
-    const [batchAlias, loadingAlias] = useAwait(license.isLinked ? license.alias : undefined);
+    const [batchAlias, loadingAlias, batchError] = useAwait(license.isLinked ? license.alias : undefined);
     const [batchOnline, loadingStatus] = useAwait(license.isLinked ? license.isOnline : undefined);
 
     // A successful batch that does not know the node yet is polled briefly for this node only. Outages
     // reject the batch instead, so they never reach this path and do not fan out by card.
     const isUnknownNode = license.isLinked && batchAlias === UNKNOWN_NODE_ALIAS;
-    const { data: polledNode, isPending: isPolling } = useQuery({
+    const queryClient = useQueryClient();
+    const { data: polledNode, status, isPending: isPolling } = useQuery({
         queryKey: ['nodeInfo', license.nodeAddress],
         queryFn: async () => {
             const node = await getNodeInfo(license.nodeAddress);
-            if (node.node_alias === UNKNOWN_NODE_ALIAS) throw new Error('Node not yet known to the oracles');
+            if (node.node_alias === UNKNOWN_NODE_ALIAS) throw new UnknownNodeError('Node not yet known to the oracles');
             return node;
         },
-        enabled: isUnknownNode,
-        retry: UNKNOWN_NODE_ATTEMPTS - 1,
+        // Once the attempts are spent, the minute refreshes that still report the node unknown do not start over.
+        enabled: (query) => isUnknownNode && query.state.status !== 'error',
+        // Only an unknown node is worth waiting for; a failed request ends the polling.
+        retry: (failureCount, error) => error instanceof UnknownNodeError && failureCount < UNKNOWN_NODE_ATTEMPTS - 1,
         retryDelay: 5000,
         refetchOnWindowFocus: false,
     });
-    const alias = isUnknownNode && polledNode ? polledNode.node_alias : batchAlias;
-    const online = isUnknownNode && polledNode ? polledNode.node_is_online : batchOnline;
+
+    // Disabling a query leaves its running retries in place, so an outage cancels them explicitly.
+    useEffect(() => {
+        if (batchError) queryClient.cancelQueries({ queryKey: ['nodeInfo', license.nodeAddress] });
+    }, [batchError, queryClient, license.nodeAddress]);
+
+    const node = isUnknownNode && status === 'success' ? polledNode : undefined;
+    const alias = node ? node.node_alias : batchAlias;
+    const online = node ? node.node_is_online : batchOnline;
 
     if (!license.isLinked) {
         return null;

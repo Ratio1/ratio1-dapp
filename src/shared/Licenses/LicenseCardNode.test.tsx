@@ -25,16 +25,24 @@ const license = (alias: Promise<string>, online: Promise<boolean>): License => (
 const advance = async (ms: number) => {
     for (let elapsed = 0; elapsed < ms; elapsed += 5_000) await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
 };
-const view = (row: License) => (
-    <QueryClientProvider client={new QueryClient()}><MemoryRouter><LicenseCardNode license={row} /></MemoryRouter></QueryClientProvider>
-);
+// One query cache per test, kept across rerenders the way the app keeps it across wallet refreshes.
+const renderCard = (row: License) => {
+    const client = new QueryClient();
+    const view = (next: License) => (
+        <QueryClientProvider client={client}><MemoryRouter><LicenseCardNode license={next} /></MemoryRouter></QueryClientProvider>
+    );
+    const el = render(view(row));
+    return { ...el, rerender: (next: License) => el.rerender(view(next)) };
+};
+const unknown = () => license(Promise.resolve('missing_id'), Promise.resolve(false));
+const offline = () => license(Promise.reject(new Error('offline')), Promise.reject(new Error('offline')));
 
 it('observes each new wallet batch, shows unavailable on failure, and retries only with the next batch', async () => {
-    const el = render(view(license(Promise.resolve('first node'), Promise.resolve(false))));
+    const el = renderCard(license(Promise.resolve('first node'), Promise.resolve(false)));
     await screen.findByText('first node');
-    el.rerender(view(license(Promise.reject(new Error('offline')), Promise.reject(new Error('offline')))));
+    el.rerender(offline());
     await screen.findByText('Node name unavailable');
-    el.rerender(view(license(Promise.resolve('recovered'), Promise.resolve(true))));
+    el.rerender(license(Promise.resolve('recovered'), Promise.resolve(true)));
     await screen.findByText('recovered');
     expect(getNodeInfo).not.toHaveBeenCalled();
 });
@@ -44,7 +52,7 @@ it('polls a newly linked node that the oracles do not know yet until it has a na
     vi.mocked(getNodeInfo)
         .mockResolvedValueOnce({ node_alias: 'missing_id', node_is_online: false })
         .mockResolvedValueOnce({ node_alias: 'new node', node_is_online: true });
-    render(view(license(Promise.resolve('missing_id'), Promise.resolve(false))));
+    renderCard(unknown());
     await act(async () => {});
     await act(async () => {});
     expect(getNodeInfo).toHaveBeenCalledTimes(1);
@@ -59,8 +67,58 @@ it('polls a newly linked node that the oracles do not know yet until it has a na
 it('gives up on an unknown node after a bounded number of attempts', async () => {
     vi.useFakeTimers();
     vi.mocked(getNodeInfo).mockResolvedValue({ node_alias: 'missing_id', node_is_online: false });
-    render(view(license(Promise.resolve('missing_id'), Promise.resolve(false))));
+    renderCard(unknown());
     await advance(60_000);
     expect(getNodeInfo).toHaveBeenCalledTimes(8);
     expect(screen.getByText('Node name unavailable')).toBeTruthy();
+});
+
+it('keeps the attempt limit across wallet refreshes that still report the node as unknown', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getNodeInfo).mockResolvedValue({ node_alias: 'missing_id', node_is_online: false });
+    const el = renderCard(unknown());
+    await advance(60_000);
+    expect(getNodeInfo).toHaveBeenCalledTimes(8);
+    el.rerender(unknown()); // The one-minute wallet refresh.
+    await advance(60_000);
+    expect(getNodeInfo).toHaveBeenCalledTimes(8);
+    expect(screen.getByText('Node name unavailable')).toBeTruthy();
+});
+
+it('does not retry the per-node request when it fails for a reason other than an unknown node', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getNodeInfo).mockRejectedValue(new Error('Request failed with status code 502'));
+    renderCard(unknown());
+    await advance(60_000);
+    expect(getNodeInfo).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Node name unavailable')).toBeTruthy();
+});
+
+it('stops polling an unknown node when the next wallet batch fails', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getNodeInfo).mockResolvedValue({ node_alias: 'missing_id', node_is_online: false });
+    const el = renderCard(unknown());
+    await act(async () => {});
+    await act(async () => {});
+    expect(getNodeInfo).toHaveBeenCalledTimes(1);
+    el.rerender(offline());
+    await act(async () => {}); // The failed batch renders long before the 5 s retry delay ends.
+    await advance(60_000);
+    expect(getNodeInfo).toHaveBeenCalledTimes(1);
+});
+
+it('falls back to the wallet batch when a later per-node request fails', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getNodeInfo)
+        .mockResolvedValueOnce({ node_alias: 'new node', node_is_online: true })
+        .mockRejectedValue(new Error('Request failed with status code 502'));
+    const el = renderCard(unknown());
+    await advance(10_000);
+    expect(screen.getByText('new node')).toBeTruthy();
+    expect(el.container.querySelector('.bg-teal-500')).not.toBeNull();
+    el.rerender(unknown()); // The next refresh refetches the node, which now fails.
+    await advance(10_000);
+    expect(getNodeInfo).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Node name unavailable')).toBeTruthy();
+    expect(el.container.querySelector('.bg-teal-500')).toBeNull();
 });
