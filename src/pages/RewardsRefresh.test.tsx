@@ -6,12 +6,14 @@ import Dashboard from './Dashboard';
 import RelinkNodes from './RelinkNodes';
 import type { License } from '@typedefs/blockchain';
 
-const fixture = vi.hoisted(() => ({ licenses: [] as License[], fetch: vi.fn(), client: { chain: { id: 1 } }, epoch: 100, authenticated: true }));
+const fixture = vi.hoisted(() => ({ licenses: [] as License[], fetch: vi.fn(), client: { chain: { id: 1 } }, epoch: 100, authenticated: true,
+    licensesEpoch: 100 as number | undefined, isLoadingLicenses: false }));
 vi.mock('wagmi', () => ({ usePublicClient: () => fixture.client, useAccount: () => ({ address: '0x123' }),
     useWalletClient: () => ({ data: { account: { address: '0x123' } } }) }));
 vi.mock('@lib/config', async (original) => ({ ...(await original<typeof import('@lib/config')>()), getCurrentEpoch: () => fixture.epoch }));
 vi.mock('@lib/contexts/authentication', () => ({ useAuthenticationContext: () => ({ authenticated: fixture.authenticated }) }));
-vi.mock('@lib/contexts/blockchain', () => ({ useBlockchainContext: () => ({ licenses: fixture.licenses, licensesEpoch: fixture.epoch, fetchLicenses: fixture.fetch,
+vi.mock('@lib/contexts/blockchain', () => ({ useBlockchainContext: () => ({ licenses: fixture.licenses, licensesEpoch: fixture.licensesEpoch,
+    isLoadingLicenses: fixture.isLoadingLicenses, fetchLicenses: fixture.fetch,
     r1Balance: 0n, fetchPriceTiers: vi.fn(), fetchR1Balance: vi.fn(), priceTiers: [] }) }));
 vi.mock('@components/Tiers', () => ({ default: () => null }));
 vi.mock('connectkit', () => ({ ConnectKitButton: () => null }));
@@ -24,7 +26,7 @@ const row = (id: bigint, rewards: Promise<bigint | undefined>): License => ({
     type: 'ND', licenseId: id, isLinked: true, nodeAddress: '0x' + id.toString().padStart(40, '0'), lastClaimEpoch: 100n,
     rewards, rewardsEpoch: 100, r1PoaiRewards: 0n, usdcPoaiRewards: 0n,
 } as License);
-afterEach(() => { cleanup(); vi.useRealTimers(); fixture.fetch.mockReset(); fixture.authenticated = true; });
+afterEach(() => { cleanup(); vi.useRealTimers(); fixture.fetch.mockReset(); Object.assign(fixture, { authenticated: true, licensesEpoch: 100, isLoadingLicenses: false }); });
 
 it('retries a rejected dashboard batch through a failed refresh and displays the recovered current epoch', async () => {
     vi.useFakeTimers();
@@ -52,6 +54,17 @@ it('shows zero claimable rewards instead of syncing oracles when no wallet is si
     expect(screen.queryByText('Syncing oracles')).toBeNull();
     expect(screen.getByText('Claimable $R1').parentElement?.textContent).toContain('0');
     expect(fixture.fetch).not.toHaveBeenCalled();
+});
+
+it('shows loading rather than syncing oracles while the wallet licenses are being read', async () => {
+    fixture.licenses = [];
+    fixture.licensesEpoch = undefined;
+    fixture.isLoadingLicenses = true;
+    fixture.fetch.mockReturnValue(new Promise(() => {}));
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+    await act(async () => {});
+    expect(screen.queryByText('Syncing oracles')).toBeNull();
+    expect(screen.getByText('...')).toBeTruthy();
 });
 
 it('settles relink rows separately and permits selection of the confirmed healthy license', async () => {

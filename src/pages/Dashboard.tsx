@@ -21,6 +21,7 @@ function Dashboard() {
     const {
         licenses,
         licensesEpoch,
+        isLoadingLicenses,
         fetchLicenses,
         r1Balance,
         fetchR1Balance,
@@ -85,7 +86,8 @@ function Dashboard() {
     // A previous wallet or epoch must never contribute an amount, including an empty pre-load list.
     const currentBatch = Boolean(scope && licensesEpoch === epoch &&
         licenses.every((license) => !license.isLinked || license.rewardsEpoch === epoch));
-    const isLoadingRewardsPoA = currentBatch && awaitingRewards;
+    // Until the chain read for this wallet and epoch completes, the amount is loading, not waiting for oracles.
+    const isLoadingRewardsPoA = currentBatch ? awaitingRewards : Boolean(scope && isLoadingLicenses);
     const rewardsPoA = currentBatch ? observed : undefined;
     const rewardsError = currentBatch ? observedError : undefined;
     useRewardsRetry(Boolean(scope && !isLoadingRewardsPoA && rewardsPoA === undefined), scope ?? '', refreshRewards);

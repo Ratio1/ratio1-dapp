@@ -1,16 +1,40 @@
 import { Skeleton } from '@heroui/skeleton';
+import { getNodeInfo } from '@lib/api/oracles';
 import useAwait from '@lib/useAwait';
 import { getR1ExplorerUrl } from '@lib/config';
 import { getShortAddressOrHash } from '@lib/utils';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Link } from 'react-router-dom';
 import { License } from 'typedefs/blockchain';
 import { LicenseSmallCard } from './LicenseSmallCard';
 
+// The oracles answer with this alias until they first see a newly linked node.
+const UNKNOWN_NODE_ALIAS = 'missing_id';
+const UNKNOWN_NODE_ATTEMPTS = 8;
+
 export const LicenseCardNode = ({ license }: { license: License }) => {
     // Every card observes the same wallet batch. The page refresh or explicit Retry supplies the next sample.
-    const [alias, loadingAlias] = useAwait(license.isLinked ? license.alias : undefined);
-    const [online, loadingStatus] = useAwait(license.isLinked ? license.isOnline : undefined);
+    const [batchAlias, loadingAlias] = useAwait(license.isLinked ? license.alias : undefined);
+    const [batchOnline, loadingStatus] = useAwait(license.isLinked ? license.isOnline : undefined);
+
+    // A successful batch that does not know the node yet is polled briefly for this node only. Outages
+    // reject the batch instead, so they never reach this path and do not fan out by card.
+    const isUnknownNode = license.isLinked && batchAlias === UNKNOWN_NODE_ALIAS;
+    const { data: polledNode, isPending: isPolling } = useQuery({
+        queryKey: ['nodeInfo', license.nodeAddress],
+        queryFn: async () => {
+            const node = await getNodeInfo(license.nodeAddress);
+            if (node.node_alias === UNKNOWN_NODE_ALIAS) throw new Error('Node not yet known to the oracles');
+            return node;
+        },
+        enabled: isUnknownNode,
+        retry: UNKNOWN_NODE_ATTEMPTS - 1,
+        retryDelay: 5000,
+        refetchOnWindowFocus: false,
+    });
+    const alias = isUnknownNode && polledNode ? polledNode.node_alias : batchAlias;
+    const online = isUnknownNode && polledNode ? polledNode.node_is_online : batchOnline;
 
     if (!license.isLinked) {
         return null;
@@ -19,7 +43,7 @@ export const LicenseCardNode = ({ license }: { license: License }) => {
     return (
         <LicenseSmallCard>
             <div className="row gap-2.5">
-                {loadingAlias || loadingStatus ? (
+                {loadingAlias || loadingStatus || (isUnknownNode && isPolling) ? (
                     <div className="col gap-1.5 py-1.5">
                         <Skeleton className="h-4 w-24 rounded-lg" />
                         <Skeleton className="h-4 w-28 rounded-lg" />
@@ -36,7 +60,7 @@ export const LicenseCardNode = ({ license }: { license: License }) => {
 
                         <div className="col font-medium">
                             <div className="max-w-[176px] overflow-hidden text-sm leading-5 text-ellipsis whitespace-nowrap">
-                                {alias && alias !== 'missing_id' ? alias : 'Node name unavailable'}
+                                {alias && alias !== UNKNOWN_NODE_ALIAS ? alias : 'Node name unavailable'}
                             </div>
 
                             <Link
