@@ -152,7 +152,10 @@ function Dashboard() {
 
                             <div className="row gap-2.5">
                                 <div className="text-xl font-semibold leading-6 text-primary">
-                                    {isLoadingRewardsPoA ? (
+                                    {!authenticated ? (
+                                        // Without a signed-in wallet there are no licenses to sync, so the balance is zero.
+                                        0
+                                    ) : isLoadingRewardsPoA ? (
                                         <div>...</div>
                                     ) : rewardsError ? (
                                         <span>Unavailable</span>

@@ -6,11 +6,11 @@ import Dashboard from './Dashboard';
 import RelinkNodes from './RelinkNodes';
 import type { License } from '@typedefs/blockchain';
 
-const fixture = vi.hoisted(() => ({ licenses: [] as License[], fetch: vi.fn(), client: { chain: { id: 1 } }, epoch: 100 }));
+const fixture = vi.hoisted(() => ({ licenses: [] as License[], fetch: vi.fn(), client: { chain: { id: 1 } }, epoch: 100, authenticated: true }));
 vi.mock('wagmi', () => ({ usePublicClient: () => fixture.client, useAccount: () => ({ address: '0x123' }),
     useWalletClient: () => ({ data: { account: { address: '0x123' } } }) }));
 vi.mock('@lib/config', async (original) => ({ ...(await original<typeof import('@lib/config')>()), getCurrentEpoch: () => fixture.epoch }));
-vi.mock('@lib/contexts/authentication', () => ({ useAuthenticationContext: () => ({ authenticated: true }) }));
+vi.mock('@lib/contexts/authentication', () => ({ useAuthenticationContext: () => ({ authenticated: fixture.authenticated }) }));
 vi.mock('@lib/contexts/blockchain', () => ({ useBlockchainContext: () => ({ licenses: fixture.licenses, licensesEpoch: fixture.epoch, fetchLicenses: fixture.fetch,
     r1Balance: 0n, fetchPriceTiers: vi.fn(), fetchR1Balance: vi.fn(), priceTiers: [] }) }));
 vi.mock('@components/Tiers', () => ({ default: () => null }));
@@ -24,7 +24,7 @@ const row = (id: bigint, rewards: Promise<bigint | undefined>): License => ({
     type: 'ND', licenseId: id, isLinked: true, nodeAddress: '0x' + id.toString().padStart(40, '0'), lastClaimEpoch: 100n,
     rewards, rewardsEpoch: 100, r1PoaiRewards: 0n, usdcPoaiRewards: 0n,
 } as License);
-afterEach(() => { cleanup(); vi.useRealTimers(); fixture.fetch.mockReset(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); fixture.fetch.mockReset(); fixture.authenticated = true; });
 
 it('retries a rejected dashboard batch through a failed refresh and displays the recovered current epoch', async () => {
     vi.useFakeTimers();
@@ -42,6 +42,16 @@ it('retries a rejected dashboard batch through a failed refresh and displays the
     expect(screen.getByText('12')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(fixture.fetch).toHaveBeenCalledTimes(3);
+});
+
+it('shows zero claimable rewards instead of syncing oracles when no wallet is signed in', async () => {
+    fixture.authenticated = false;
+    fixture.licenses = [];
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+    await act(async () => {});
+    expect(screen.queryByText('Syncing oracles')).toBeNull();
+    expect(screen.getByText('Claimable $R1').parentElement?.textContent).toContain('0');
+    expect(fixture.fetch).not.toHaveBeenCalled();
 });
 
 it('settles relink rows separately and permits selection of the confirmed healthy license', async () => {
