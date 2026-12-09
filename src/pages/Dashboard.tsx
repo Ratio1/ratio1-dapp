@@ -21,6 +21,7 @@ function Dashboard() {
     const {
         licenses,
         licensesEpoch,
+        isLoadingLicenses,
         fetchLicenses,
         r1Balance,
         fetchR1Balance,
@@ -62,6 +63,8 @@ function Dashboard() {
     const fetchCurrentLicenses = useRef(fetchLicenses);
     useEffect(() => { fetchCurrentLicenses.current = fetchLicenses; }, [fetchLicenses]);
     const inFlight = useRef<{ scope: string; promise: Promise<unknown> }>();
+    // The shared loading flag also follows other callers' silent refreshes, so the dashboard tracks its own read.
+    const [readScope, setReadScope] = useState<string>();
     const refreshRewards = useCallback(async () => {
         // A retry scheduled before rollover must leave the new epoch to its own refresh.
         if (!scope || getCurrentEpoch() !== epoch) return;
@@ -73,6 +76,7 @@ function Dashboard() {
             await promise;
         } finally {
             if (inFlight.current?.promise === promise) inFlight.current = undefined;
+            setReadScope(scope);
         }
     }, [epoch, scope]);
 
@@ -85,9 +89,11 @@ function Dashboard() {
     // A previous wallet or epoch must never contribute an amount, including an empty pre-load list.
     const currentBatch = Boolean(scope && licensesEpoch === epoch &&
         licenses.every((license) => !license.isLinked || license.rewardsEpoch === epoch));
-    const isLoadingRewardsPoA = currentBatch && awaitingRewards;
+    // Until the chain read for this wallet and epoch completes, the amount is loading, not waiting for oracles.
+    const isLoadingRewardsPoA = currentBatch ? awaitingRewards : Boolean(scope && (isLoadingLicenses || readScope !== scope));
     const rewardsPoA = currentBatch ? observed : undefined;
-    const rewardsError = currentBatch ? observedError : undefined;
+    // A completed read that left no licenses for this epoch failed; fetchLicenses reports that only with a toast.
+    const isRewardsUnavailable = currentBatch ? Boolean(observedError) : Boolean(scope && !isLoadingRewardsPoA);
     useRewardsRetry(Boolean(scope && !isLoadingRewardsPoA && rewardsPoA === undefined), scope ?? '', refreshRewards);
 
     // Proof of AI
@@ -152,9 +158,12 @@ function Dashboard() {
 
                             <div className="row gap-2.5">
                                 <div className="text-xl font-semibold leading-6 text-primary">
-                                    {isLoadingRewardsPoA ? (
+                                    {!scope ? (
+                                        // Without a signed-in, connected wallet there are no licenses to read, so the balance is zero.
+                                        0
+                                    ) : isLoadingRewardsPoA ? (
                                         <div>...</div>
-                                    ) : rewardsError ? (
+                                    ) : isRewardsUnavailable ? (
                                         <span>Unavailable</span>
                                     ) : rewardsPoA === undefined ? (
                                         <SyncingOraclesTag />
